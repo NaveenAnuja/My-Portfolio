@@ -401,6 +401,345 @@
         });
     }
 
+    /* ---------------------------------------------------- Three.js 3D portrait */
+    (function initAvatar3D() {
+        const wrap = $('.avatar-wrap');
+        const photo = wrap ? wrap.querySelector('.avatar-img') : null;
+        if (!wrap || !photo || typeof THREE === 'undefined' || prefersReducedMotion) return;
+
+        const source = new Image();
+        source.decoding = 'async';
+        source.onload = () => {
+            // Sample the photo's pixels (also proves the image is WebGL-safe; fails on file://)
+            const GRID = window.innerWidth < 768 ? 70 : 92;
+            let pixels;
+            try {
+                const c = document.createElement('canvas');
+                c.width = c.height = GRID;
+                const ctx = c.getContext('2d');
+                ctx.drawImage(source, 0, 0, GRID, GRID);
+                pixels = ctx.getImageData(0, 0, GRID, GRID).data;
+            } catch (err) {
+                return; // keep the static <img>
+            }
+            try { build(pixels, GRID); } catch (err) { /* WebGL unavailable: keep <img> */ }
+        };
+        source.src = photo.currentSrc || photo.src;
+
+        function build(pixels, GRID) {
+            const canvas = document.createElement('canvas');
+            canvas.className = 'avatar-canvas';
+            canvas.setAttribute('aria-hidden', 'true');
+
+            const renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            wrap.appendChild(canvas);
+
+            const FOV = 35;
+            const scene = new THREE.Scene();
+            const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 50);
+            camera.position.z = 4;
+
+            // Photo diameter in world units (78% of wrap, canvas is 130% of wrap)
+            const SIZE = 2 * 4 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * (0.78 / 1.3);
+            const R = SIZE / 2;
+
+            const root = new THREE.Group();
+            scene.add(root);
+
+            /* -- Photo plane: dissolve reveal, holo rim, hover ripple, RGB split */
+            const texture = new THREE.Texture(source);
+            texture.minFilter = THREE.LinearFilter;
+            texture.generateMipmaps = false;
+            texture.needsUpdate = true;
+
+            const photoUniforms = {
+                uTex: { value: texture },
+                uTime: { value: 0 },
+                uReveal: { value: 0 },
+                uHover: { value: 0 },
+                uMouse: { value: new THREE.Vector2(0.5, 0.5) }
+            };
+
+            const photoMat = new THREE.ShaderMaterial({
+                uniforms: photoUniforms,
+                transparent: true,
+                depthTest: false,
+                vertexShader: `
+                    varying vec2 vUv;
+                    void main() {
+                        vUv = uv;
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }`,
+                fragmentShader: `
+                    uniform sampler2D uTex;
+                    uniform float uTime, uReveal, uHover;
+                    uniform vec2 uMouse;
+                    varying vec2 vUv;
+                    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+                    float noise(vec2 p) {
+                        vec2 i = floor(p), f = fract(p);
+                        f = f * f * (3.0 - 2.0 * f);
+                        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+                    }
+                    void main() {
+                        vec2 c = vUv - 0.5;
+                        float d = length(c) * 2.0;
+                        if (d > 1.0) discard;
+
+                        float md = distance(vUv, uMouse);
+                        float ripple = sin(md * 34.0 - uTime * 6.0) * 0.006 * uHover * smoothstep(0.5, 0.0, md);
+                        vec2 uv = vUv + normalize(c + 1e-5) * ripple;
+
+                        float ca = 0.002 + 0.006 * uHover * d;
+                        vec3 col;
+                        col.r = texture2D(uTex, uv + c * ca).r;
+                        col.g = texture2D(uTex, uv).g;
+                        col.b = texture2D(uTex, uv - c * ca).b;
+
+                        float ang = atan(c.y, c.x);
+                        vec3 rimCol = mix(vec3(0.22, 0.74, 0.97), vec3(0.66, 0.33, 0.97), 0.5 + 0.5 * sin(ang + uTime * 1.3));
+
+                        // dissolve reveal from the centre outward with a glowing edge
+                        float n = noise(vUv * 7.0) * 0.6 + noise(vUv * 19.0) * 0.4;
+                        float v = n * 0.45 + d * 0.55;
+                        float th = uReveal * 1.35 - 0.12;
+                        float shown = 1.0 - smoothstep(th - 0.05, th, v);
+                        float edge = (1.0 - smoothstep(0.0, 0.06, abs(v - th))) * step(uReveal, 0.999);
+
+                        // holographic scan sweep + fine scanlines
+                        float sy = fract(uTime * 0.11) * 1.6 - 0.3;
+                        float sweep = smoothstep(0.05, 0.0, abs(vUv.y - sy));
+                        col += rimCol * sweep * 0.22;
+                        col *= 0.96 + 0.04 * sin(vUv.y * 420.0 + uTime * 2.0);
+
+                        // inner rim glow
+                        col = mix(col, rimCol, smoothstep(0.84, 1.0, d) * 0.55);
+                        col += edge * rimCol * 1.8;
+
+                        float alpha = clamp(shown + edge, 0.0, 1.0) * (1.0 - smoothstep(0.985, 1.0, d));
+                        gl_FragColor = vec4(col, alpha);
+                    }`
+            });
+            const photoMesh = new THREE.Mesh(new THREE.PlaneGeometry(SIZE, SIZE), photoMat);
+            photoMesh.renderOrder = 2;
+            root.add(photoMesh);
+
+            /* -- Pixel particles that swirl in and assemble into the portrait */
+            const pts = [];
+            for (let y = 0; y < GRID; y++) {
+                for (let x = 0; x < GRID; x++) {
+                    const u = (x + 0.5) / GRID - 0.5;
+                    const v = 0.5 - (y + 0.5) / GRID;
+                    if (u * u + v * v > 0.25) continue;
+                    const i = (y * GRID + x) * 4;
+                    pts.push([u * SIZE, v * SIZE, pixels[i] / 255, pixels[i + 1] / 255, pixels[i + 2] / 255]);
+                }
+            }
+            const count = pts.length;
+            const target = new Float32Array(count * 3);
+            const start = new Float32Array(count * 3);
+            const pColor = new Float32Array(count * 3);
+            const delay = new Float32Array(count);
+            const pSize = new Float32Array(count);
+            for (let i = 0; i < count; i++) {
+                const p = pts[i];
+                target.set([p[0], p[1], 0], i * 3);
+                pColor.set([p[2], p[3], p[4]], i * 3);
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+                const rad = 2.2 + Math.random() * 2.5;
+                start.set([
+                    rad * Math.sin(phi) * Math.cos(theta),
+                    rad * Math.sin(phi) * Math.sin(theta),
+                    rad * Math.cos(phi) * 0.6
+                ], i * 3);
+                delay[i] = Math.min(0.45, Math.hypot(p[0], p[1]) / R * 0.3 + Math.random() * 0.15);
+                pSize[i] = 0.8 + Math.random() * 0.6;
+            }
+            const pGeo = new THREE.BufferGeometry();
+            pGeo.setAttribute('position', new THREE.BufferAttribute(target, 3));
+            pGeo.setAttribute('aStart', new THREE.BufferAttribute(start, 3));
+            pGeo.setAttribute('aColor', new THREE.BufferAttribute(pColor, 3));
+            pGeo.setAttribute('aDelay', new THREE.BufferAttribute(delay, 1));
+            pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+
+            const particleUniforms = {
+                uProgress: { value: 0 },
+                uTime: { value: 0 },
+                uFade: { value: 1 },
+                uScale: { value: 1 }
+            };
+            const particleMat = new THREE.ShaderMaterial({
+                uniforms: particleUniforms,
+                transparent: true,
+                depthTest: false,
+                depthWrite: false,
+                vertexShader: `
+                    attribute vec3 aStart;
+                    attribute vec3 aColor;
+                    attribute float aDelay;
+                    attribute float aSize;
+                    uniform float uProgress, uTime, uScale, uFade;
+                    varying vec3 vColor;
+                    varying float vAlpha;
+                    void main() {
+                        float t = clamp((uProgress - aDelay) / 0.55, 0.0, 1.0);
+                        float e = 1.0 - pow(1.0 - t, 3.0);
+                        vec3 p = mix(aStart, position, e);
+                        float a = (1.0 - e) * 3.2;
+                        p.xy = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xy;
+                        p.z += sin(uTime * 2.0 + position.x * 9.0) * 0.06 * (1.0 - e);
+                        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                        gl_Position = projectionMatrix * mv;
+                        gl_PointSize = aSize * uScale / -mv.z;
+                        vColor = mix(vec3(0.4, 0.7, 1.0), aColor, e);
+                        vAlpha = uFade * (0.25 + 0.75 * e);
+                    }`,
+                fragmentShader: `
+                    varying vec3 vColor;
+                    varying float vAlpha;
+                    void main() {
+                        float r = length(gl_PointCoord - 0.5);
+                        if (r > 0.5) discard;
+                        gl_FragColor = vec4(vColor * 1.15, vAlpha * smoothstep(0.5, 0.2, r));
+                    }`
+            });
+            const particles = new THREE.Points(pGeo, particleMat);
+            particles.renderOrder = 3;
+            root.add(particles);
+
+            /* -- Orbit rings with glowing satellites */
+            function makeRing(radius, n, color, tiltX, tiltY) {
+                const g = new THREE.Group();
+                const pos = new Float32Array(n * 3);
+                for (let i = 0; i < n; i++) {
+                    const a = (i / n) * Math.PI * 2;
+                    const j = radius + (Math.random() - 0.5) * 0.025;
+                    pos.set([Math.cos(a) * j, Math.sin(a) * j, (Math.random() - 0.5) * 0.02], i * 3);
+                }
+                const geo = new THREE.BufferGeometry();
+                geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+                const dots = new THREE.Points(geo, new THREE.PointsMaterial({
+                    color: color, size: 0.045, transparent: true, opacity: 0.75,
+                    depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending
+                }));
+                const sat = new THREE.Points(
+                    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array([radius, 0, 0, -radius, 0, 0]), 3)),
+                    new THREE.PointsMaterial({
+                        color: 0xffffff, size: 0.14, transparent: true, opacity: 0.95,
+                        depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending
+                    })
+                );
+                g.add(dots, sat);
+                g.rotation.set(tiltX, tiltY, 0);
+                g.renderOrder = 4;
+                dots.renderOrder = sat.renderOrder = 4;
+                root.add(g);
+                return g;
+            }
+            const ringA = makeRing(R * 1.24, 240, 0x38bdf8, 1.15, 0.35);
+            const ringB = makeRing(R * 1.38, 260, 0xa855f7, 1.95, -0.5);
+            ringA.userData.speed = 0.55;
+            ringB.userData.speed = -0.38;
+
+            /* -- Wireframe shell behind the portrait */
+            const shell = new THREE.LineSegments(
+                new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(R * 1.32, 1)),
+                new THREE.LineBasicMaterial({ color: 0x6366f1, transparent: true, opacity: 0.16, depthTest: false })
+            );
+            shell.renderOrder = 1;
+            shell.position.z = -0.25;
+            root.add(shell);
+
+            /* -- Sizing */
+            function resize() {
+                const w = canvas.clientWidth || wrap.clientWidth * 1.3;
+                const h = canvas.clientHeight || w;
+                renderer.setSize(w, h, false);
+                camera.aspect = w / h;
+                camera.updateProjectionMatrix();
+                const spacing = SIZE / GRID;
+                const pxPerUnitAtOne = (h * renderer.getPixelRatio()) / (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)));
+                particleUniforms.uScale.value = spacing * pxPerUnitAtOne * 1.45;
+            }
+            resize();
+            if ('ResizeObserver' in window) new ResizeObserver(resize).observe(wrap);
+            else window.addEventListener('resize', resize);
+
+            wrap.classList.add('is-3d');
+
+            /* -- Interaction */
+            let tiltX = 0, tiltY = 0, hoverTarget = 0;
+            const mouse = photoUniforms.uMouse.value;
+            window.addEventListener('pointermove', e => {
+                const r = wrap.getBoundingClientRect();
+                const cx = r.left + r.width / 2;
+                const cy = r.top + r.height / 2;
+                tiltY = THREE.MathUtils.clamp((e.clientX - cx) / window.innerWidth, -0.5, 0.5) * 0.9;
+                tiltX = THREE.MathUtils.clamp((e.clientY - cy) / window.innerHeight, -0.5, 0.5) * 0.7;
+                const ps = r.width * 0.78;
+                const u = (e.clientX - cx) / ps + 0.5;
+                const v = 0.5 - (e.clientY - cy) / ps;
+                hoverTarget = Math.hypot(u - 0.5, v - 0.5) < 0.6 ? 1 : 0;
+                if (hoverTarget) mouse.set(u, v);
+            }, { passive: true });
+            wrap.addEventListener('pointerleave', () => { hoverTarget = 0; });
+
+            // Click / tap the portrait to replay the assemble effect
+            let introStart = -1;
+            wrap.addEventListener('click', () => { introStart = clock.getElapsedTime(); });
+
+            /* -- Loop (only while visible) */
+            const clock = new THREE.Clock();
+            let inView = true;
+            let rafId = 0;
+            function loop() {
+                rafId = 0;
+                if (!inView || document.hidden) return;
+                rafId = requestAnimationFrame(loop);
+
+                const t = clock.getElapsedTime();
+                if (introStart < 0) introStart = t;
+                const it = t - introStart;
+
+                const progress = THREE.MathUtils.clamp((it - 0.15) / 2.1, 0, 1);
+                const reveal = THREE.MathUtils.clamp((it - 1.9) / 1.3, 0, 1);
+                particleUniforms.uProgress.value = progress;
+                particleUniforms.uFade.value = 1 - reveal;
+                particleUniforms.uTime.value = t;
+                particles.visible = reveal < 1;
+                photoUniforms.uReveal.value = reveal;
+                photoUniforms.uTime.value = t;
+                photoUniforms.uHover.value += (hoverTarget - photoUniforms.uHover.value) * 0.08;
+
+                const s = 0.86 + 0.14 * (1 - Math.pow(1 - progress, 3));
+                root.scale.setScalar(s);
+                root.position.y = Math.sin(t * 1.05) * 0.035;
+                root.rotation.y += (tiltY - root.rotation.y) * 0.06;
+                root.rotation.x += (tiltX - root.rotation.x) * 0.06;
+
+                ringA.rotation.z = t * ringA.userData.speed;
+                ringB.rotation.z = t * ringB.userData.speed;
+                shell.rotation.y = t * 0.12;
+                shell.rotation.x = t * 0.07;
+
+                renderer.render(scene, camera);
+            }
+            function kick() { if (!rafId) rafId = requestAnimationFrame(loop); }
+
+            if ('IntersectionObserver' in window) {
+                new IntersectionObserver(entries => {
+                    inView = entries[0].isIntersecting;
+                    if (inView) kick();
+                }).observe(wrap);
+            }
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
+            kick();
+        }
+    })();
+
     /* ------------------------------------------------------------------- Misc */
     const yearEl = $('#year');
     if (yearEl) yearEl.textContent = String(new Date().getFullYear());

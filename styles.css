@@ -924,6 +924,24 @@ a {
     animation: pulseGlow 5s ease-in-out infinite;
 }
 
+/* Three.js portrait (enabled by app.js when WebGL is available) */
+.avatar-canvas {
+    position: absolute;
+    inset: -15%;
+    width: 130%;
+    height: 130%;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .6s ease;
+}
+
+.avatar-wrap.is-3d { cursor: pointer; }
+.avatar-wrap.is-3d .avatar-canvas { opacity: 1; }
+.avatar-wrap.is-3d .avatar-img { visibility: hidden; }
+.avatar-wrap.is-3d .avatar-ring { opacity: .35; }
+.avatar-wrap.is-3d .avatar-ring--alt { opacity: 0; }
+
 .float-chip {
     position: absolute;
     z-index: 3;
@@ -1940,7 +1958,35 @@ a {
 }
 
 .skill-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
     padding: 1.35rem 1.25rem;
+}
+
+/* Tablet: 2 columns, a lone last card spans the full row */
+@media (min-width: 640px) {
+    .skills-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .skills-cards > .skill-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+
+/* Desktop: 6-track grid -> rows of 3; a trailing pair splits the row 50/50 */
+@media (min-width: 1100px) {
+    .skills-cards { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1.25rem; }
+    .skills-cards > .skill-card,
+    .skills-cards > .skill-card:last-child:nth-child(odd) { grid-column: span 2; }
+    .skills-cards > .skill-card:nth-child(3n+1):nth-last-child(2),
+    .skills-cards > .skill-card:nth-child(3n+2):last-child { grid-column: span 3; }
+    .skills-cards > .skill-card:nth-child(3n+1):last-child { grid-column: 1 / -1; }
+}
+
+/* Small phones: tighter cards and chips */
+@media (max-width: 420px) {
+    .skill-card { padding: 1.15rem 1rem; }
+    .skill-card .chip-row { gap: .4rem; }
+    .skill-card .chip { font-size: .72rem; padding: .28rem .65rem; }
+    .skill-head i { width: 36px; height: 36px; border-radius: 11px; }
+    .skill-head h3 { font-size: .96rem; }
 }
 
 .skill-card:hover {
@@ -2326,7 +2372,6 @@ a {
     .skill-card { padding: 1.6rem 1.5rem; }
     .stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.1rem; }
     .projects-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .skills-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .featured-visual { min-height: 260px; }
     .footer-inner { flex-direction: row; justify-content: space-between; text-align: left; }
     .footer-brand .nav-logo { justify-content: flex-start; }
@@ -2346,7 +2391,6 @@ a {
     .hero-copy { padding-right: 1rem; }
     .about-grid { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
     .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .skills-layout { grid-template-columns: minmax(0, .95fr) minmax(0, 1.35fr); }
     .contact-grid { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 1.8rem; }
     .timeline { padding-left: 2.6rem; }
     .timeline-line { left: 15px; }
@@ -2354,9 +2398,6 @@ a {
 }
 
 @media (min-width: 1024px) {
-    .skills-layout {
-        align-items: stretch;
-    }
 
     .proficiency-card {
         height: 100%;
@@ -2367,29 +2408,6 @@ a {
         justify-content: space-between;
         gap: 0;
     }
-}
-
-@media (min-width: 1280px) {
-    .skills-layout {
-        grid-template-columns: minmax(0, .95fr) minmax(0, 1fr) minmax(0, 1fr);
-        grid-template-rows: auto auto auto;
-        gap: 1.1rem;
-    }
-
-    .proficiency-card {
-        grid-column: 1;
-        grid-row: 1 / 4;
-    }
-
-    .skills-cards {
-        display: contents;
-    }
-
-    .skills-cards .skill-card:nth-child(1) { grid-column: 2; grid-row: 1; }
-    .skills-cards .skill-card:nth-child(2) { grid-column: 3; grid-row: 1; }
-    .skills-cards .skill-card:nth-child(3) { grid-column: 2; grid-row: 2; }
-    .skills-cards .skill-card:nth-child(4) { grid-column: 3; grid-row: 2; }
-    .skills-cards .skill-card:nth-child(5) { grid-column: 2; grid-row: 3; }
 }
 
 @media (min-width: 1280px) {
